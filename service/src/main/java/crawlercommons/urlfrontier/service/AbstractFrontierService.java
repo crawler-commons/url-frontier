@@ -29,6 +29,7 @@ import crawlercommons.urlfrontier.Urlfrontier.Stats;
 import crawlercommons.urlfrontier.Urlfrontier.StringList;
 import crawlercommons.urlfrontier.Urlfrontier.URLInfo;
 import crawlercommons.urlfrontier.Urlfrontier.URLItem;
+import io.grpc.Context;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
@@ -778,9 +779,20 @@ public abstract class AbstractFrontierService
                             synchStreamObs.onCompleted();
                         });
 
+        // the lap ends when the first queue comes round again; in case it is deleted meanwhile,
+        // stop after as many rotations: one per queue, plus the one bringing the first back
+        int rotationsLeft = getQueues().size() + 1;
+
+        // gRPC runs the cancel handler only once this method has returned, whereas the context
+        // is cancelled as soon as the deadline expires or the client goes away
+        final Context callContext = Context.current();
+
         // stop when the call is cancelled or every token has been taken: the queues submitted
         // from then on could not send anything
-        while (numQueuesSent.get() < maxQueues && !synchStreamObs.isDone()) {
+        while (numQueuesSent.get() < maxQueues
+                && !synchStreamObs.isDone()
+                && !callContext.isCancelled()
+                && rotationsLeft-- > 0) {
 
             final QueueInterface currentQueue;
             final QueueWithinCrawl currentCrawlQueue;
