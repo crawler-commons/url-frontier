@@ -5,14 +5,17 @@ package crawlercommons.urlfrontier.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import crawlercommons.urlfrontier.Urlfrontier.GetParams;
 import crawlercommons.urlfrontier.Urlfrontier.URLInfo;
 import crawlercommons.urlfrontier.service.GetURLsReservationTest.CollectingObserver;
 import crawlercommons.urlfrontier.service.GetURLsReservationTest.InstrumentedMemoryService;
+import crawlercommons.urlfrontier.service.GetURLsReservationTest.SelfDeletingQueue;
 import crawlercommons.urlfrontier.service.memory.URLQueue;
 import io.grpc.stub.ServerCallStreamObserver;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -22,7 +25,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * getURLs must not hand queues with nothing scheduled over to the backend, and must stop looking
- * for queues once the call is cancelled or all its tokens have been taken.
+ * for queues once the call is cancelled, all its tokens have been taken or the lap is over.
  */
 class GetURLsEarlyExitTest {
 
@@ -220,6 +223,43 @@ class GetURLsEarlyExitTest {
         for (FakeQueue queue : queues.subList(1, queues.size())) {
             assertEquals(0, queue.countActiveCalls.get(), "kept looking after cancellation");
         }
+    }
+
+    @Test
+    void lapEndsWhenTheFirstQueueVisitedIsDeleted() throws Exception {
+        CountingService service = new CountingService();
+        QueueWithinCrawl first = QueueWithinCrawl.get("first", "crawl_id");
+        service.getQueues().put(first, new SelfDeletingQueue(service, first));
+        // nothing to send, so only the end of the lap can stop the scan
+        addFakeQueues(service, 1, 0);
+
+        CollectingObserver observer = new CollectingObserver();
+        try {
+            assertTimeoutPreemptively(
+                    Duration.ofSeconds(5), () -> service.getURLs(ROTATION_REQUEST, observer));
+        } finally {
+            // ends a scan which would otherwise spin for the rest of the run
+            service.getQueues().clear();
+        }
+        assertTrue(observer.completed.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void nextCallStartsFromTheQueueAfterTheFirstOne() throws Exception {
+        CountingService service = new CountingService();
+        addFakeQueues(service, 3, 0);
+
+        CollectingObserver observer = new CollectingObserver();
+        service.getURLs(ROTATION_REQUEST, observer);
+        assertTrue(observer.completed.await(5, TimeUnit.SECONDS));
+
+        // a full lap moves the head on by one
+        assertEquals(
+                List.of(
+                        QueueWithinCrawl.get("fake1", "crawl_id"),
+                        QueueWithinCrawl.get("fake2", "crawl_id"),
+                        QueueWithinCrawl.get("fake0", "crawl_id")),
+                new ArrayList<>(service.getQueues().keySet()));
     }
 
     @Test

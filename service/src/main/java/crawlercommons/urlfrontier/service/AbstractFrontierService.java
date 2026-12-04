@@ -778,9 +778,13 @@ public abstract class AbstractFrontierService
                             synchStreamObs.onCompleted();
                         });
 
+        // the lap ends when the first queue comes round again; in case it is deleted meanwhile,
+        // stop after as many rotations: one per queue, plus the one bringing the first back
+        int rotationsLeft = getQueues().size() + 1;
+
         // stop when the call is cancelled or every token has been taken: the queues submitted
         // from then on could not send anything
-        while (numQueuesSent.get() < maxQueues && !synchStreamObs.isDone()) {
+        while (numQueuesSent.get() < maxQueues && !synchStreamObs.isDone() && rotationsLeft-- > 0) {
 
             final QueueInterface currentQueue;
             final QueueWithinCrawl currentCrawlQueue;
