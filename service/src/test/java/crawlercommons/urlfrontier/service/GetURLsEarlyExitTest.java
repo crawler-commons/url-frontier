@@ -14,6 +14,8 @@ import crawlercommons.urlfrontier.service.GetURLsReservationTest.CollectingObser
 import crawlercommons.urlfrontier.service.GetURLsReservationTest.InstrumentedMemoryService;
 import crawlercommons.urlfrontier.service.GetURLsReservationTest.SelfDeletingQueue;
 import crawlercommons.urlfrontier.service.memory.URLQueue;
+import io.grpc.Context;
+import io.grpc.Context.CancellableContext;
 import io.grpc.stub.ServerCallStreamObserver;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -220,6 +222,24 @@ class GetURLsEarlyExitTest {
         // the first queue was submitted before the cancellation was noticed, but its task
         // must not ask the backend for URLs
         assertEquals(0, service.sends.get());
+        for (FakeQueue queue : queues.subList(1, queues.size())) {
+            assertEquals(0, queue.countActiveCalls.get(), "kept looking after cancellation");
+        }
+    }
+
+    @Test
+    void stopsLookingForQueuesOnceTheCallContextIsCancelled() throws Exception {
+        CountingService service = new CountingService();
+        List<FakeQueue> queues = addFakeQueues(service, 50, 1);
+        // on a deadline or a client cancel gRPC cancels the context straight away, but only
+        // runs the cancel handler once getURLs has returned
+        CancellableContext context = Context.current().withCancellation();
+        queues.get(0).onCountActive = () -> context.cancel(null);
+
+        CollectingObserver observer = new CollectingObserver();
+        context.run(() -> service.getURLs(ROTATION_REQUEST, observer));
+        assertTrue(observer.completed.await(5, TimeUnit.SECONDS));
+
         for (FakeQueue queue : queues.subList(1, queues.size())) {
             assertEquals(0, queue.countActiveCalls.get(), "kept looking after cancellation");
         }
